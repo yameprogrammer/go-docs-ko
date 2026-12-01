@@ -101,6 +101,12 @@ func ExecutableHasDWARF(goos, goarch string) bool
     ExecutableHasDWARF reports whether the linked executable includes DWARF
     symbols on goos/goarch.
 
+func FIPS140Supported(goos, goarch string) bool
+    FIPS140Supported reports whether goos/goarch supports FIPS 140-3 mode.
+    It does not consider non-platform constraints such as the purego build tag,
+    -asan, or GOEXPERIMENT=boringcrypto. There is a copy of this function in
+    cmd/dist/test.go.
+
 func FirstClass(goos, goarch string) bool
     FirstClass reports whether goos/goarch is considered a “first class” port.
     (See https://go.dev/wiki/PortingPolicy#first-class-ports.)
