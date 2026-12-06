@@ -91,3 +91,25 @@ Run the offline regression tests (no translation API credentials required):
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+## GitHub Copilot translation backend
+
+The scheduled workflow defaults to the Copilot CLI backend. Before enabling
+live translation:
+
+1. In personal GitHub billing budgets, set the **Bundled AI credits** additional
+   usage budget to $0 and enable **Stop usage when budget limit is reached**.
+2. Create a fine-grained personal access token with the Copilot Requests
+   account permission only. Save it as the repository Actions secret
+   `COPILOT_GITHUB_TOKEN`. Never commit or print the token.
+3. Set the repository Actions variable `COPILOT_INCLUDED_ONLY=true` only
+   after verifying step 1. This is an operator confirmation, not a billing API.
+4. Optional: configure `COPILOT_MODEL` (default `gpt-6-luna`) in Actions
+   variables. Choose an available low-cost model. The CLI soft cap is one AI
+   credit per response, not an account-level hard budget. The actual billing
+   budget in step 1 is essential to prevent additional charges.
+
+The backend refuses to start without both the token and the confirmation
+variable. It never falls back to another model provider or repository token.
+Other providers remain selectable by setting the repository Actions variable
+`TRANSLATION_PROVIDER` explicitly to `ollama` or `openai`.

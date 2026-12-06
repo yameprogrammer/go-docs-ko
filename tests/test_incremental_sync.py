@@ -154,6 +154,41 @@ class IncrementalSyncTest(unittest.TestCase):
             self.assertEqual(self.invoke(td, base, revision), 1)
         self.assertEqual(old.read_text(), KO)
 
+    def test_copilot_requires_token_and_budget_confirmation(self):
+        with patch.dict(td.os.environ, {}, clear=True), patch.object(td.subprocess, "run") as runner:
+            with self.assertRaises(RuntimeError):
+                td.translate_text("copilot", EN)
+            td.os.environ["COPILOT_GITHUB_TOKEN"] = "test-token"
+            with self.assertRaises(RuntimeError):
+                td.translate_text("copilot", EN)
+            runner.assert_not_called()
+
+    def test_copilot_isolated_command_and_valid_result(self):
+        with patch.dict(td.os.environ, {"COPILOT_GITHUB_TOKEN": "test-token",
+                    "COPILOT_INCLUDED_ONLY": "true", "GITHUB_TOKEN": "excluded",
+                    "OTHER_SECRET": "excluded"}, clear=True), patch.object(td.subprocess, "run") as runner:
+            runner.return_value = subprocess.CompletedProcess([], 0, KO, "")
+            self.assertEqual(td.translate_text("copilot", EN), KO)
+            cmd = runner.call_args.args[0]
+            self.assertIn("--disable-builtin-mcps", cmd)
+            self.assertIn("--deny-tool=ask_user", cmd)
+            self.assertIn("--max-ai-credits=1", cmd)
+            self.assertNotIn("test-token", cmd)
+            env = runner.call_args.kwargs["env"]
+            self.assertEqual(env["COPILOT_GITHUB_TOKEN"], "test-token")
+            self.assertNotIn("GITHUB_TOKEN", env)
+            self.assertNotIn("OTHER_SECRET", env)
+
+    def test_copilot_failure_and_english_output_are_rejected(self):
+        with patch.dict(td.os.environ, {"COPILOT_GITHUB_TOKEN": "test-token",
+                    "COPILOT_INCLUDED_ONLY": "true"}, clear=True), patch.object(td.subprocess, "run") as runner:
+            runner.return_value = subprocess.CompletedProcess([], 1, "", "private diagnostic")
+            with self.assertRaisesRegex(RuntimeError, "exit 1"):
+                td.translate_text("copilot", EN)
+            runner.return_value = subprocess.CompletedProcess([], 0, EN, "")
+            with self.assertRaises(ValueError):
+                td.translate_text("copilot", EN)
+
     def test_quality_ignores_code_and_links(self):
         code = "```go\npackage main\nfunc main() { println(\"hello world\") }\n```"
         td.validate_translation(code, code)
