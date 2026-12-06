@@ -13,9 +13,9 @@ This repository is an unofficial, AI-assisted Korean translation mirror of the G
 
 ## Goals
 
-- Keep a Korean translation mirror synced with upstream Go documentation
-- Use GitHub Actions to automate synchronization and translation
-- Generate pull requests for human review before merge
+- Preserve existing Korean translations as a historical reference
+- Consult upstream Go documentation for current information and translate on demand
+- No scheduled synchronization or automated translation; updates are manual
 - Publish a browsable static documentation site with MkDocs
 
 ## Documentation site
@@ -53,7 +53,9 @@ mkdocs build --strict
 - Build command: `mkdocs build --strict`
 - Deploy target: GitHub Pages artifact upload + `actions/deploy-pages`
 
-## Content sync pipelines
+## Archived manual content utilities
+
+Scheduled translation has been discontinued. These scripts are retained for reference; they are not run automatically.
 
 - `scripts/translate_docs.py`: syncs and translates Markdown docs from `golang/go`.
 - `scripts/sync_go_dev_doc.py`: syncs and translates Markdown docs from `golang/website` `_content/doc`.
