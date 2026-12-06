@@ -20,13 +20,78 @@ def run(cmd: List[str], cwd: str | None = None) -> str:
     return result.stdout.strip()
 
 
-def clone_source(source_repo: str, source_branch: str, workdir: Path) -> Path:
+def clone_source(source_repo: str, source_branch: str, workdir: Path, revision: str | None = None) -> Path:
     repo_dir = workdir / "source"
     if repo_dir.exists():
         shutil.rmtree(repo_dir)
 
     run(["git", "clone", "--depth", "1", "--branch", source_branch, "--filter=blob:none", source_repo, str(repo_dir)])
+    if revision:
+        if run(["git", "-C", str(repo_dir), "rev-parse", "HEAD"]) != revision:
+            run(["git", "-C", str(repo_dir), "fetch", "--depth", "1", "origin", revision])
+        run(["git", "-C", str(repo_dir), "checkout", "--detach", revision])
     return repo_dir
+
+
+def changed_source_paths(repo_dir: Path, baseline: str | None) -> set[str] | None:
+    """Compare exact upstream snapshots, without assuming history or branch ancestry."""
+    if not baseline:
+        return None  # Initial synchronization
+    if run(["git", "-C", str(repo_dir), "rev-parse", "HEAD"]) == baseline:
+        return set()
+    run(["git", "-C", str(repo_dir), "fetch", "--depth", "1", "origin", baseline])
+    changed = subprocess.check_output(
+        ["git", "-C", str(repo_dir), "diff", "--name-only", "-z", "--no-renames", baseline, "HEAD"],
+    )
+    return {p.decode("utf-8") for p in changed.split(b"\0") if p}
+
+
+def prose(markdown: str) -> str:
+    # Ignore code fences, inline code, URLs, and Markdown link destinations.
+    markdown = re.sub(r"(?ms)^ {0,3}(`{3,}|~{3,}).*?^ {0,3}\1[^\n]*", "", markdown)
+    markdown = re.sub(r"(?m)^(?: {4}|\t).*?$", "", markdown)
+    markdown = re.sub(r"`[^`\n]+`|https?://[^\s)>]+|\]\([^)]*\)", "", markdown)
+    return markdown
+
+
+def validate_translation(original: str, translated: str, previous: str = "") -> None:
+    source_prose, result_prose, old_prose = map(prose, (original, translated, previous))
+    if original.strip() and not translated.strip():
+        raise ValueError("Empty translation")
+    if re.search(r"제공해\s*주신\s*마크다운\s*내용이\s*없습니다|번역할\s*(?:텍스트|내용)을\s*제공", translated):
+        raise ValueError("Translator returned conversational boilerplate")
+    source_english = len(re.findall(r"[A-Za-z]", source_prose))
+    result_korean = len(re.findall(r"[가-힣]", result_prose))
+    result_english = len(re.findall(r"[A-Za-z]", result_prose))
+    old_korean = len(re.findall(r"[가-힣]", old_prose))
+    old_english = len(re.findall(r"[A-Za-z]", old_prose))
+    if source_english >= 40 and result_korean == 0:
+        raise ValueError("English prose was not translated")
+    if old_korean >= 40 and result_korean / max(1, result_korean + result_english) < 0.35 * old_korean / (old_korean + old_english):
+        raise ValueError("Korean prose ratio regressed")
+
+
+def should_translate(source_path: Path, relative: str, output: Path, changed: set[str] | None) -> bool:
+    if changed is None or relative in changed or not output.is_file():
+        return True
+    try:
+        validate_translation(source_path.read_text(encoding="utf-8"), output.read_text(encoding="utf-8"))
+    except ValueError:
+        return True  # Recover previously invalid outputs even when upstream is unchanged.
+    return False
+
+
+def atomic_write(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and path.read_text(encoding="utf-8") == content:
+        return
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as tmp:
+        tmp.write(content)
+        name = tmp.name
+    try:
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
 
 
 def list_markdown_files(repo_dir: Path) -> List[Path]:
@@ -213,6 +278,7 @@ def protect_markdown_sections(markdown: str) -> List[str]:
 def translate_markdown_file(file_path: Path, output_file: Path, provider: str) -> None:
     original = file_path.read_text(encoding="utf-8")
     if not original.strip():
+        atomic_write(output_file, original)
         return
 
     translated_sections: List[str] = []
@@ -222,8 +288,9 @@ def translate_markdown_file(file_path: Path, output_file: Path, provider: str) -
             translated_sections.append(translate_text(provider, chunk))
 
     translated = "\n\n".join(translated_sections).strip() + "\n"
-    output_file.parent.mkdir(parents=True, exist_ok=True)
-    output_file.write_text(translated, encoding="utf-8")
+    previous = output_file.read_text(encoding="utf-8") if output_file.exists() else ""
+    validate_translation(original, translated, previous)
+    atomic_write(output_file, translated)
 
 
 def main() -> int:
@@ -231,6 +298,8 @@ def main() -> int:
     parser.add_argument("--source-repo", required=True)
     parser.add_argument("--source-branch", default="master")
     parser.add_argument("--output-dir", default="docs/ko")
+    parser.add_argument("--baseline")
+    parser.add_argument("--revision")
     args = parser.parse_args()
 
     provider = os.getenv("TRANSLATION_PROVIDER", "ollama").lower()
@@ -239,7 +308,9 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         workdir = Path(tmp_dir)
-        source_dir = clone_source(args.source_repo, args.source_branch, workdir)
+        source_dir = clone_source(args.source_repo, args.source_branch, workdir, args.revision)
+        changed = changed_source_paths(source_dir, args.baseline)
+        failures = []
         markdown_files = list_markdown_files(source_dir)
 
         if not markdown_files:
@@ -249,13 +320,17 @@ def main() -> int:
         for file_path in markdown_files:
             relative = file_path.relative_to(source_dir)
             output_file = normalize_output_path(str(relative), output_dir)
+            if not should_translate(file_path, relative.as_posix(), output_file, changed):
+                print(f"Unchanged: {relative}")
+                continue
             try:
                 translate_markdown_file(file_path, output_file, provider)
                 print(f"Translated: {relative} -> {output_file}")
             except Exception as exc:
-                print(f"Skipping {relative}: {exc}", file=sys.stderr)
+                failures.append(relative)
+                print(f"Translation failed; preserved existing {relative}: {exc}", file=sys.stderr)
 
-    return 0
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":

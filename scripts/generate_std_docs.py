@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from translate_docs import translate_text
+from translate_docs import atomic_write, translate_text, validate_translation
 
 
 def run(cmd: list[str]) -> str:
@@ -205,16 +205,32 @@ def main() -> int:
     packages = parse_std_packages(list_output)
     package_paths: list[str] = []
 
+    failures = []
     for import_path, synopsis in packages:
-        translated_synopsis = synopsis
+        page_path = output_dir / f"{import_path}.md"
+        previous = page_path.read_text(encoding="utf-8") if page_path.exists() else ""
+        old_ko = previous.partition("## 한국어 요약\n\n")[2].partition("\n\n## 원문 요약")[0].strip()
+        old_en = previous.partition("## 원문 요약\n\n")[2].partition("\n\n")[0].strip()
+        translated_synopsis = old_ko if old_en == synopsis else ""
+        if not args.translate_synopsis and previous and old_en != synopsis:
+            print(f"Preserved existing summary for {import_path}; translation disabled", file=sys.stderr)
+            package_paths.append(import_path)
+            continue
         if args.translate_synopsis and synopsis:
             try:
-                translated_synopsis = translate_text(provider, synopsis)
+                if old_en == synopsis and old_ko:
+                    try:
+                        validate_translation(synopsis, old_ko)
+                    except ValueError:
+                        translated_synopsis = translate_text(provider, synopsis)
+                else:
+                    translated_synopsis = translate_text(provider, synopsis)
+                validate_translation(synopsis, translated_synopsis, old_ko)
             except Exception as exc:
-                translated_synopsis = synopsis
-                print(f"Fallback to original synopsis for {import_path}: {exc}", file=sys.stderr)
+                failures.append(import_path)
+                print(f"Translation failed; preserved existing {import_path}: {exc}", file=sys.stderr)
+                continue
 
-        page_path = output_dir / f"{import_path}.md"
         page_path.parent.mkdir(parents=True, exist_ok=True)
         page_content = build_std_page(import_path, synopsis, translated_synopsis)
         if args.include_go_doc_all:
@@ -227,12 +243,16 @@ def main() -> int:
                     full_doc=full_doc,
                 )
             except Exception as exc:
+                failures.append(import_path)
                 print(f"Failed to include go doc -all for {import_path}: {exc}", file=sys.stderr)
+                continue
 
-        page_path.write_text(page_content, encoding="utf-8")
+        atomic_write(page_path, page_content)
         package_paths.append(import_path)
         print(f"Generated: {page_path}")
 
+    if failures:
+        return 1
     build_std_index(output_dir, package_paths)
     return 0
 

@@ -2,12 +2,12 @@
 
 import argparse
 import os
-import shutil
 import sys
 import tempfile
 from pathlib import Path
 
-from translate_docs import clone_source, list_markdown_files, translate_markdown_file
+from translate_docs import (atomic_write, changed_source_paths, clone_source, list_markdown_files,
+                            should_translate, translate_markdown_file, validate_translation)
 
 
 def sanitize_for_mkdocs(markdown: str) -> str:
@@ -161,6 +161,8 @@ def main() -> int:
     parser.add_argument("--source-branch", default="master")
     parser.add_argument("--output-dir", default="docs/ko/go-dev-doc")
     parser.add_argument("--translate", action="store_true")
+    parser.add_argument("--baseline")
+    parser.add_argument("--revision")
     parser.add_argument("--index-only", action="store_true")
     args = parser.parse_args()
 
@@ -175,14 +177,12 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         workdir = Path(tmp_dir)
-        source_dir = clone_source(args.source_repo, args.source_branch, workdir)
+        source_dir = clone_source(args.source_repo, args.source_branch, workdir, args.revision)
+        changed = changed_source_paths(source_dir, args.baseline)
+        failures = []
         doc_root = source_dir / "_content" / "doc"
         if not doc_root.exists():
             raise RuntimeError(f"Missing expected path in source repository: {doc_root}")
-
-        if output_dir.exists():
-            shutil.rmtree(output_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
 
         markdown_files = list_markdown_files(source_dir)
         selected = [p for p in markdown_files if p.is_relative_to(doc_root)]
@@ -195,21 +195,32 @@ def main() -> int:
             status = "translated"
             if not args.translate:
                 source_text = file_path.read_text(encoding="utf-8")
-                output_file.write_text(sanitize_for_mkdocs(source_text), encoding="utf-8")
-                status = "copied"
-            else:
-                try:
-                    translate_markdown_file(file_path, output_file, provider=provider)
-                    translated_text = output_file.read_text(encoding="utf-8")
-                    output_file.write_text(sanitize_for_mkdocs(translated_text), encoding="utf-8")
-                except Exception as exc:
-                    source_text = file_path.read_text(encoding="utf-8")
-                    output_file.write_text(sanitize_for_mkdocs(source_text), encoding="utf-8")
+                if output_file.exists():
+                    status = "preserved"
+                else:
+                    atomic_write(output_file, sanitize_for_mkdocs(source_text))
                     status = "copied"
-                    print(f"Fallback copied without translation: {relative} ({exc})", file=sys.stderr)
-            translated_outputs.append(output_file)
+            else:
+                if not should_translate(file_path, file_path.relative_to(source_dir).as_posix(), output_file, changed):
+                    status = "unchanged"
+                else:
+                    try:
+                        candidate = workdir / "candidate" / relative
+                        translate_markdown_file(file_path, candidate, provider=provider)
+                        translated_text = sanitize_for_mkdocs(candidate.read_text(encoding="utf-8"))
+                        previous = output_file.read_text(encoding="utf-8") if output_file.exists() else ""
+                        validate_translation(sanitize_for_mkdocs(file_path.read_text(encoding="utf-8")), translated_text, previous)
+                        atomic_write(output_file, translated_text)
+                    except Exception as exc:
+                        failures.append(relative)
+                        status = "failed"
+                        print(f"Translation failed; preserved existing {relative}: {exc}", file=sys.stderr)
+            if output_file.exists():
+                translated_outputs.append(output_file)
             print(f"{status}: {file_path.relative_to(source_dir)} -> {output_file}")
 
+        if failures:
+            return 1
         build_index(output_dir, translated_outputs)
 
     return 0

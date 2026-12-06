@@ -65,3 +65,29 @@ mkdocs build --strict
 ## Notes
 
 This repository helps Korean readers access Go documentation more easily, but it is not an official Go documentation mirror. The source of truth remains the upstream Go documentation and source repositories.
+
+## Incremental synchronization and failure handling
+
+The scheduled workflow captures the upstream commit IDs once, then compares
+them to the last successfully synchronized commits recorded in
+`.upstream-go-sha` and `.upstream-website-sha`. Existing valid translations
+of unchanged documents are reused byte-for-byte. New, changed, missing, or
+clearly invalid translations are processed. Existing files not in the upstream
+snapshot are retained for manual review rather than automatically deleted.
+
+If a provider call fails or a translation fails the language sanity check, the
+previous file is preserved (a missing file remains missing), the script exits
+nonzero, and the workflow does not advance the upstream markers or publish an
+updated PR. The next run retries against the same baseline. The standard
+library generator reuses a previously translated synopsis if its English
+synopsis has not changed; full API text is still regenerated as needed.
+
+The language sanity check excludes Markdown code and URLs and catches obvious
+English-only prose and known conversational boilerplate. It is not a substitute
+for human review.
+
+Run the offline regression tests (no translation API credentials required):
+
+```bash
+python -m unittest discover -s tests -v
+```

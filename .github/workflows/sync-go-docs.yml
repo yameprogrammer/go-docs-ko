@@ -70,6 +70,11 @@ jobs:
           echo "latest_website_sha=$latest_website_sha"
           echo "current_website_sha=$current_website_sha"
 
+          echo "GO_REVISION=$latest_go_sha" >> "$GITHUB_OUTPUT"
+          echo "WEBSITE_REVISION=$latest_website_sha" >> "$GITHUB_OUTPUT"
+          echo "GO_BASELINE=$current_go_sha" >> "$GITHUB_OUTPUT"
+          echo "WEBSITE_BASELINE=$current_website_sha" >> "$GITHUB_OUTPUT"
+
           if [ "$latest_go_sha" = "$current_go_sha" ] && [ "$latest_website_sha" = "$current_website_sha" ]; then
             echo "No upstream changes detected. Skipping sync."
             echo "UPSTREAM_CHANGED=false" >> "$GITHUB_OUTPUT"
@@ -90,6 +95,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r scripts/requirements.txt
 
+      - name: Run sync regression tests
+        if: steps.upstream_check.outputs.UPSTREAM_CHANGED == 'true'
+        run: python -m unittest discover -s tests -v
+
       - name: Set up Go
         if: steps.upstream_check.outputs.UPSTREAM_CHANGED == 'true'
         uses: actions/setup-go@v5
@@ -98,17 +107,24 @@ jobs:
 
       - name: Sync and translate Go docs
         if: steps.upstream_check.outputs.UPSTREAM_CHANGED == 'true'
+        env:
+          GO_REVISION: ${{ steps.upstream_check.outputs.GO_REVISION }}
+          WEBSITE_REVISION: ${{ steps.upstream_check.outputs.WEBSITE_REVISION }}
+          GO_BASELINE: ${{ steps.upstream_check.outputs.GO_BASELINE }}
+          WEBSITE_BASELINE: ${{ steps.upstream_check.outputs.WEBSITE_BASELINE }}
         run: |
           set -euo pipefail
 
           python scripts/translate_docs.py \
             --source-repo "$SOURCE_REPO" \
             --source-branch "$SOURCE_BRANCH" \
+            --baseline "$GO_BASELINE" --revision "$GO_REVISION" \
             --output-dir "$OUTPUT_DIR"
 
           python scripts/sync_go_dev_doc.py \
             --source-repo "$WEBSITE_SOURCE_REPO" \
             --source-branch "$WEBSITE_SOURCE_BRANCH" \
+            --baseline "$WEBSITE_BASELINE" --revision "$WEBSITE_REVISION" \
             --output-dir "$OUTPUT_DIR/go-dev-doc" \
             --translate
 
@@ -124,10 +140,8 @@ jobs:
             --output-dir "$OUTPUT_DIR/pkg/std" \
             "${std_flags[@]}"
 
-          latest_go_sha=$(git ls-remote "$SOURCE_REPO" "refs/heads/$SOURCE_BRANCH" | awk '{print $1}')
-          latest_website_sha=$(git ls-remote "$WEBSITE_SOURCE_REPO" "refs/heads/$WEBSITE_SOURCE_BRANCH" | awk '{print $1}')
-          echo "$latest_go_sha" > .upstream-go-sha
-          echo "$latest_website_sha" > .upstream-website-sha
+          printf '%s\n' "$GO_REVISION" > .upstream-go-sha
+          printf '%s\n' "$WEBSITE_REVISION" > .upstream-website-sha
 
       - name: Check whether generated content changed
         if: steps.upstream_check.outputs.UPSTREAM_CHANGED == 'true'
@@ -136,8 +150,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          changed_files=$(git status --porcelain --untracked-files=all | \
-            grep -vE '(^\?\? \.upstream-go-sha$|^\?\? \.upstream-website-sha$|^ M \.upstream-go-sha$|^ M \.upstream-website-sha$|^ M  \.upstream-go-sha$|^ M  \.upstream-website-sha$)' || true)
+          changed_files=$(git status --porcelain --untracked-files=all)
 
           if [ -z "$changed_files" ]; then
             echo "No generated file changes found. Skipping PR creation."
